@@ -1222,3 +1222,14 @@ img {
     -moz-user-drag: none;
     -o-user-drag: none;
 }
+
+
+/* ── Ampliación y "Borrar selección" (como boda-refugio-juan-jesus) ── */
+:root { --color-ampliacion: #8b4789; }
+.stat-card.ampliacion { border-color: var(--color-ampliacion); }
+.filter-ampliacion.active { background: var(--color-ampliacion); border-color: var(--color-ampliacion); color: #fff; }
+.photo-card.has-ampliacion { border-color: var(--color-ampliacion); }
+.badge-ampliacion { background: var(--color-ampliacion); color: #fff; }
+.option-btn.ampliacion.selected { border-color: var(--color-ampliacion); background: rgba(139, 71, 137, 0.15); }
+.btn-delete-selection { background: transparent; border: 1px solid #c62828; color: #c62828; }
+.btn-delete-selection:hover { background: #c62828; color: #fff; }

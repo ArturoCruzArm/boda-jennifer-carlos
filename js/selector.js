@@ -1,40 +1,5 @@
-// ========================================
-// SUPABASE CONFIG - Boda Jennifer & Carlos
-// ========================================
-const SUPABASE_URL     = 'https://nzpujmlienzfetqcgsxz.supabase.co';
-const SUPABASE_ANON    = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im56cHVqbWxpZW56ZmV0cWNnc3h6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ2ODYzMzYsImV4cCI6MjA5MDI2MjMzNn0.xl3lsb-KYj5tVLKTnzpbsdEGoV9ySnswH4eyRuyEH1s';
-const EVENTO_SLUG      = 'boda-jennifer-carlos';
-const SB_HEADERS       = { 'apikey': SUPABASE_ANON, 'Authorization': `Bearer ${SUPABASE_ANON}`, 'Content-Type': 'application/json' };
-
-function getSessionId() {
-    const KEY = 'foro7_sid';
-    let sid = localStorage.getItem(KEY);
-    if (!sid) { sid = crypto.randomUUID(); localStorage.setItem(KEY, sid); }
-    return sid;
-}
-const SESSION_ID = getSessionId();
-let eventoIdCache = null;
-let sbDisponible  = true;
-
-async function sbGetEventoId() {
-    if (eventoIdCache) return eventoIdCache;
-    const r = await fetch(`${SUPABASE_URL}/rest/v1/eventos?slug=eq.${EVENTO_SLUG}&select=id&limit=1`, { headers: SB_HEADERS });
-    const [ev] = await r.json();
-    eventoIdCache = ev?.id || null;
-    return eventoIdCache;
-}
-
-async function sbRegistrarVisita(pagina = 'selector') {
-    try {
-        const evento_id = await sbGetEventoId();
-        if (!evento_id) return;
-        await fetch(`${SUPABASE_URL}/rest/v1/visitas`, {
-            method: 'POST',
-            headers: { ...SB_HEADERS, 'Prefer': 'return=minimal' },
-            body: JSON.stringify({ evento_id, pagina, session_id: SESSION_ID })
-        });
-    } catch(e) {}
-}
+// Supabase: lo maneja js/selector-sb.js (code_version 3 + relojes por foto).
+// El trigger reject_old_code_version descarta cualquier escritura sin ellos.
 
 // ========================================
 // GLOBAL VARIABLES - Boda Jennifer & Carlos
@@ -268,7 +233,7 @@ let modalOpen = false;
 // ========================================
 function mostrarBannerSinSeleccion() {
     if (document.getElementById('banner-sin-sel')) return;
-    if (visiblePhotoIndexes.some(index => { const sel = photoSelections[index]; return sel && (sel.impresion || sel.invitacion || sel.descartada); })) return;
+    if (visiblePhotoIndexes.some(index => { const sel = photoSelections[index]; return sel && (sel.ampliacion || sel.impresion || sel.invitacion || sel.descartada); })) return;
     if (CONFIG.fechaEvento > new Date()) return;
     const banner = document.createElement('div');
     banner.id = 'banner-sin-sel';
@@ -277,115 +242,72 @@ function mostrarBannerSinSeleccion() {
     document.body.insertBefore(banner, document.body.firstChild);
 }
 
-async function loadSelections(isPoll = false) {
-    if (!isPoll) {
-        // Carga inicial: mostrar localStorage de inmediato (cero latencia)
-        try {
-            const saved = localStorage.getItem(STORAGE_KEY);
-            if (saved) photoSelections = JSON.parse(saved);
-        } catch(e) { photoSelections = {}; }
-    }
-
-    if (!sbDisponible) return;
+function loadSelections() {
+    // Carga inmediata desde localStorage; selector-sb.js trae después la verdad de Supabase
     try {
-        const evento_id = await sbGetEventoId();
-        if (!evento_id) { sbDisponible = false; return; }
-
-        const r = await fetch(
-            `${SUPABASE_URL}/rest/v1/selecciones?evento_id=eq.${evento_id}&select=foto_index,impresion,invitacion,descartada`,
-            { headers: SB_HEADERS }
-        );
-        if (!r.ok) throw new Error(r.status);
-        const rows = await r.json();
-
-        const sbSelections = {};
-        rows.forEach(row => {
-            if (row.impresion || row.invitacion || row.descartada) {
-                sbSelections[row.foto_index] = {
-                    impresion: row.impresion,
-                    invitacion: row.invitacion,
-                    descartada: row.descartada
-                };
-            }
-        });
-
-        if (!isPoll) {
-            // Carga inicial: merge y migrar localStorage a Supabase para que otros lo vean
-            const merged = {...sbSelections};
-            Object.entries(photoSelections).forEach(([idx, sel]) => {
-                if (sel.impresion || sel.invitacion || sel.descartada) merged[idx] = sel;
-            });
-            photoSelections = merged;
-            if (Object.keys(photoSelections).length > 0) {
-                sbSyncSelections().catch(e => console.warn('[Supabase] Migración:', e.message));
-            }
-            sbRegistrarVisita('selector');
-            mostrarBannerSinSeleccion();
-        } else {
-            // Polling: Supabase es la verdad compartida, reemplaza estado local
-            photoSelections = sbSelections;
-        }
-
-        try { localStorage.setItem(STORAGE_KEY, JSON.stringify(photoSelections)); } catch(e) {}
-        renderGallery(); setupLazyLoad(); updateStats(); updateFilterButtons();
-    } catch(e) {
-        console.warn('[Supabase] Usando localStorage:', e.message);
-        sbDisponible = false;
-    }
+        const saved = localStorage.getItem(STORAGE_KEY);
+        if (saved) photoSelections = JSON.parse(saved);
+    } catch(e) { photoSelections = {}; }
 }
 
-async function saveSelections() {
-    // 1. localStorage siempre primero
+function saveSelections() {
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(photoSelections));
     } catch(e) {
         showToast('Error al guardar. Verifica el espacio del navegador.', 'error');
     }
-
-    // 2. Sincronizar con Supabase en background (no bloqueante)
-    if (!sbDisponible) return;
-    sbSyncSelections().catch(e => { console.warn('[Supabase] Sync error:', e.message); });
 }
 
-async function sbSyncSelections() {
-    const snapshot = {...photoSelections}; // snapshot BEFORE any await
-    const evento_id = await sbGetEventoId();
-    if (!evento_id) return;
+function normalizeSelection(sel) {
+    return {
+        ampliacion: !!(sel && sel.ampliacion),
+        impresion: !!(sel && sel.impresion),
+        invitacion: !!(sel && sel.invitacion),
+        descartada: !!(sel && sel.descartada)
+    };
+}
 
-    const rows = Object.entries(snapshot).map(([idx, sel]) => ({
-        evento_id,
-        session_id:  SESSION_ID,
-        foto_index:  parseInt(idx),
-        impresion:   sel.impresion  || false,
-        invitacion:  sel.invitacion || false,
-        descartada:  sel.descartada || false,
-    }));
+function hasAnySelection(sel) {
+    const n = normalizeSelection(sel);
+    return n.ampliacion || n.impresion || n.invitacion || n.descartada;
+}
 
-    if (rows.length === 0) return;
+function selectionsAreEqual(a, b) {
+    const x = normalizeSelection(a), y = normalizeSelection(b);
+    return x.ampliacion === y.ampliacion && x.impresion === y.impresion
+        && x.invitacion === y.invitacion && x.descartada === y.descartada;
+}
 
-    await fetch(`${SUPABASE_URL}/rest/v1/selecciones?on_conflict=evento_id,foto_index`, {
-        method: 'POST',
-        headers: { ...SB_HEADERS, 'Prefer': 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify(rows)
-    });
+// Aplica la selección de una foto; solo sincroniza con Supabase si cambió
+function setPhotoSelection(idx, sel) {
+    const next = normalizeSelection(sel);
+    if (selectionsAreEqual(photoSelections[idx], next)) { saveSelections(); return false; }
+    if (hasAnySelection(next)) photoSelections[idx] = next;
+    else delete photoSelections[idx];
+    persistPhoto(idx);
+    return true;
+}
+
+// Guarda (o quita) una sola foto en Supabase vía selector-sb.js
+function persistPhoto(idx) {
+    saveSelections();
+    const sel = photoSelections[idx];
+    if (sel && (sel.ampliacion || sel.impresion || sel.invitacion || sel.descartada)) {
+        if (window.sbSaveSelection) window.sbSaveSelection(Number(idx), sel);
+    } else if (window.sbDeleteSelection) {
+        window.sbDeleteSelection(Number(idx));
+    }
 }
 
 function swipeSaveAndNext() {
     if (currentPhotoIndex === null) return;
     const selectedCategories = {};
-    let hasAnySelection = false;
+    let anySelected = false;
     document.querySelectorAll('.option-btn').forEach(btn => {
         selectedCategories[btn.dataset.category] = btn.classList.contains('selected');
-        if (btn.classList.contains('selected')) hasAnySelection = true;
+        if (btn.classList.contains('selected')) anySelected = true;
     });
-    if (hasAnySelection) {
-        photoSelections[currentPhotoIndex] = selectedCategories;
-    } else {
-        const idx = currentPhotoIndex;
-        delete photoSelections[idx];
-        if (sbDisponible) sbDeleteSelection(idx).catch(e => console.warn('[Supabase] Delete:', e.message));
-    }
-    saveSelections();
+    setPhotoSelection(currentPhotoIndex, selectedCategories);
     updateCard(currentPhotoIndex);
     updateStats();
     updateFilterButtons();
@@ -397,9 +319,7 @@ function swipeClearAndNext() {
     if (currentPhotoIndex === null) return;
     const idx = currentPhotoIndex;
     if (photoSelections[idx]) {
-        delete photoSelections[idx];
-        if (sbDisponible) sbDeleteSelection(idx).catch(e => console.warn('[Supabase] Delete:', e.message));
-        saveSelections();
+        setPhotoSelection(idx, {});
         updateCard(idx);
         updateStats();
         updateFilterButtons();
@@ -409,31 +329,11 @@ function swipeClearAndNext() {
     showToast('Selección quitada', 'success');
 }
 
-async function sbDeleteSelection(foto_index) {
-    const evento_id = await sbGetEventoId();
-    if (!evento_id) return;
-    await fetch(
-        `${SUPABASE_URL}/rest/v1/selecciones?evento_id=eq.${evento_id}&foto_index=eq.${foto_index}`,
-        { method: 'DELETE', headers: SB_HEADERS }
-    );
-}
-
 async function clearAllSelections() {
     if (confirm('¿Estás seguro de que quieres borrar TODAS las selecciones? Esta acción no se puede deshacer.')) {
-        // Borrar de Supabase primero
-        if (sbDisponible) {
-            try {
-                const evento_id = await sbGetEventoId();
-                if (evento_id) {
-                    await fetch(
-                        `${SUPABASE_URL}/rest/v1/selecciones?evento_id=eq.${evento_id}`,
-                        { method: 'DELETE', headers: SB_HEADERS }
-                    );
-                }
-            } catch(e) { console.warn('[Supabase] Error al borrar:', e.message); }
-        }
+        if (window.sbDeleteAll) await window.sbDeleteAll();
         photoSelections = {};
-        try { localStorage.removeItem(STORAGE_KEY); } catch(e) {}
+        saveSelections();
         renderGallery();
         setupLazyLoad();
         updateStats();
@@ -447,6 +347,7 @@ async function clearAllSelections() {
 // ========================================
 function getStats() {
     const stats = {
+        ampliacion: 0,
         impresion: 0,
         invitacion: 0,
         descartada: 0,
@@ -455,6 +356,7 @@ function getStats() {
 
     Object.entries(photoSelections).forEach(([index, selection]) => {
         if (!photos[index]) return;
+        if (selection.ampliacion) stats.ampliacion++;
         if (selection.impresion) stats.impresion++;
         if (selection.invitacion) stats.invitacion++;
         if (selection.descartada) stats.descartada++;
@@ -462,7 +364,7 @@ function getStats() {
 
     stats.sinClasificar = visiblePhotoIndexes.filter(index => {
         const selection = photoSelections[index] || {};
-        return !selection.impresion && !selection.invitacion && !selection.descartada;
+        return !selection.ampliacion && !selection.impresion && !selection.invitacion && !selection.descartada;
     }).length;
 
     return stats;
@@ -473,6 +375,8 @@ function updateStats() {
 
     document.getElementById('countImpresion').textContent =
         LIMITES.impresion ? `${stats.impresion}/${LIMITES.impresion}` : stats.impresion;
+    const countAmp = document.getElementById('countAmpliacion');
+    if (countAmp) countAmp.textContent = stats.ampliacion;
     document.getElementById('countInvitacion').textContent = `${stats.invitacion}/${LIMITES.invitacion}`;
     document.getElementById('countDescartada').textContent = stats.descartada;
     document.getElementById('countSinClasificar').textContent = stats.sinClasificar;
@@ -522,7 +426,7 @@ function renderGallery() {
 
     photos.forEach((photo, index) => {
         const selection = photoSelections[index] || {};
-        const hasAny = selection.impresion || selection.invitacion || selection.descartada;
+        const hasAny = selection.ampliacion || selection.impresion || selection.invitacion || selection.descartada;
 
         const card = document.createElement('div');
         card.className = 'photo-card';
@@ -532,6 +436,7 @@ function renderGallery() {
             card.classList.add('has-descartada');
         } else {
             const categories = [];
+            if (selection.ampliacion) categories.push('ampliacion');
             if (selection.impresion) categories.push('impresion');
             if (selection.invitacion) categories.push('invitacion');
             if (categories.length > 1) card.classList.add('has-multiple');
@@ -541,6 +446,7 @@ function renderGallery() {
         let badgesHTML = '';
         if (hasAny) {
             badgesHTML = '<div class="photo-badges">';
+            if (selection.ampliacion) badgesHTML += '<span class="badge badge-ampliacion">🖼️ Ampliación</span>';
             if (selection.impresion) badgesHTML += '<span class="badge badge-impresion">📸 Impresión</span>';
             if (selection.invitacion) badgesHTML += '<span class="badge badge-invitacion">🖼️ Ampliación</span>';
             if (selection.descartada) badgesHTML += '<span class="badge badge-descartada">❌ Descartada</span>';
@@ -620,10 +526,11 @@ function applyFilter() {
         let show = false;
         switch (currentFilter) {
             case 'all': show = true; break;
+            case 'ampliacion': show = selection.ampliacion === true; break;
             case 'impresion': show = selection.impresion === true; break;
             case 'invitacion': show = selection.invitacion === true; break;
             case 'descartada': show = selection.descartada === true; break;
-            case 'sin-clasificar': show = !selection.impresion && !selection.invitacion && !selection.descartada; break;
+            case 'sin-clasificar': show = !selection.ampliacion && !selection.impresion && !selection.invitacion && !selection.descartada; break;
         }
         card.classList.toggle('hidden', !show);
     });
@@ -647,6 +554,8 @@ function updateFilterButtons() {
     const btnSinClasificar = document.getElementById('btnFilterSinClasificar');
 
     if (btnAll) btnAll.textContent = `Todas (${visiblePhotoIndexes.length})`;
+    const btnAmpliacion = document.getElementById('btnFilterAmpliacion');
+    if (btnAmpliacion) btnAmpliacion.textContent = `Ampliación (${stats.ampliacion})`;
     if (btnImpresion) btnImpresion.textContent = `Impresión (${stats.impresion})`;
     if (btnInvitacion) btnInvitacion.textContent = `Ampliación (${stats.invitacion})`;
     if (btnDescartada) btnDescartada.textContent = `Descartadas (${stats.descartada})`;
@@ -703,19 +612,14 @@ function navigatePhoto(direction) {
 function saveCurrentSelections() {
     if (currentPhotoIndex === null) return;
     const selectedCategories = {};
-    let hasAnySelection = false;
+    let anySelected = false;
     document.querySelectorAll(".option-btn").forEach(btn => {
         const category = btn.dataset.category;
         const isSelected = btn.classList.contains("selected");
         selectedCategories[category] = isSelected;
-        if (isSelected) hasAnySelection = true;
+        if (isSelected) anySelected = true;
     });
-    if (hasAnySelection) {
-        photoSelections[currentPhotoIndex] = selectedCategories;
-    } else {
-        delete photoSelections[currentPhotoIndex];
-    }
-    saveSelections();
+    setPhotoSelection(currentPhotoIndex, selectedCategories);
     updateStats();
     updateFilterButtons();
 }
@@ -733,12 +637,13 @@ function updateCard(index) {
     const card = document.querySelector(`.photo-card[data-index="${index}"]`);
     if (!card) return;
     const selection = photoSelections[index] || {};
-    const hasAny = selection.impresion || selection.invitacion || selection.descartada;
+    const hasAny = selection.ampliacion || selection.impresion || selection.invitacion || selection.descartada;
     card.className = 'photo-card';
     if (selection.descartada) {
         card.classList.add('has-descartada');
     } else {
         const cats = [];
+        if (selection.ampliacion) cats.push('ampliacion');
         if (selection.impresion) cats.push('impresion');
         if (selection.invitacion) cats.push('invitacion');
         if (cats.length > 1) card.classList.add('has-multiple');
@@ -749,7 +654,8 @@ function updateCard(index) {
     if (hasAny) {
         const badges = document.createElement('div');
         badges.className = 'photo-badges';
-        if (selection.impresion) badges.innerHTML += '<span class="badge badge-impresion">📸 Impresión</span>';
+        if (selection.ampliacion) badges.innerHTML += '<span class="badge badge-ampliacion">🖼️ Ampliación</span>';
+            if (selection.impresion) badges.innerHTML += '<span class="badge badge-impresion">📸 Impresión</span>';
         if (selection.invitacion) badges.innerHTML += '<span class="badge badge-invitacion">🖼️ Ampliación</span>';
         if (selection.descartada) badges.innerHTML += '<span class="badge badge-descartada">❌ Descartada</span>';
         card.appendChild(badges);
@@ -757,31 +663,39 @@ function updateCard(index) {
     let show = false;
     switch (currentFilter) {
         case 'all': show = true; break;
-        case 'impresion': show = selection.impresion === true; break;
+        case 'ampliacion': show = selection.ampliacion === true; break;
+            case 'impresion': show = selection.impresion === true; break;
         case 'invitacion': show = selection.invitacion === true; break;
         case 'descartada': show = selection.descartada === true; break;
-        case 'sin-clasificar': show = !selection.impresion && !selection.invitacion && !selection.descartada; break;
+        case 'sin-clasificar': show = !selection.ampliacion && !selection.impresion && !selection.invitacion && !selection.descartada; break;
     }
     card.classList.toggle('hidden', !show);
+}
+
+function deleteCurrentSelection() {
+    if (currentPhotoIndex === null) return;
+    if (!confirm('¿Borrar la selección de esta foto? Se sincronizará con todos los dispositivos.')) return;
+    const idx = currentPhotoIndex;
+    setPhotoSelection(idx, {});
+    document.querySelectorAll('.option-btn').forEach(btn => btn.classList.remove('selected'));
+    updateCard(idx);
+    updateStats();
+    updateFilterButtons();
+    closeModal();
+    showToast('Selección borrada', 'success');
 }
 
 function saveModalSelection() {
     if (currentPhotoIndex === null) return;
     const selectedCategories = {};
-    let hasAnySelection = false;
+    let anySelected = false;
     document.querySelectorAll('.option-btn').forEach(btn => {
         const category = btn.dataset.category;
         const isSelected = btn.classList.contains('selected');
         selectedCategories[category] = isSelected;
-        if (isSelected) hasAnySelection = true;
+        if (isSelected) anySelected = true;
     });
-    if (hasAnySelection) {
-        photoSelections[currentPhotoIndex] = selectedCategories;
-    } else {
-        delete photoSelections[currentPhotoIndex];
-        if (sbDisponible) sbDeleteSelection(currentPhotoIndex).catch(e => console.warn('[Supabase] Delete:', e.message));
-    }
-    saveSelections();
+    setPhotoSelection(currentPhotoIndex, selectedCategories);
     updateCard(currentPhotoIndex);
     updateStats();
     updateFilterButtons();
@@ -819,6 +733,7 @@ function generateTextSummary(detalle = false) {
         const lista = (cat) => photos.map((p, i) => ({ p, i }))
             .filter(({ i }) => photoSelections[i] && photoSelections[i][cat])
             .map(({ p, i }) => `   Foto ${photoNumber(i)} (${fileOf(p)})`).join('\n') || '   (ninguna)';
+        summary += `🖼️ FOTOS PARA AMPLIACIÓN:\n${lista('ampliacion')}\n\n`;
         summary += `📸 FOTOS PARA IMPRESIÓN:\n${lista('impresion')}\n\n`;
         summary += `🖼️ FOTO PARA AMPLIACIÓN:\n${lista('invitacion')}\n\n`;
     }
@@ -865,7 +780,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     document.getElementById('btnFilterAll')?.addEventListener('click', () => setFilter('all'));
+    document.getElementById('btnFilterAmpliacion')?.addEventListener('click', () => setFilter('ampliacion'));
     document.getElementById('btnFilterImpresion')?.addEventListener('click', () => setFilter('impresion'));
+    [['btnFilterAll','all'],['btnFilterAmpliacion','ampliacion'],['btnFilterImpresion','impresion'],['btnFilterInvitacion','invitacion'],['btnFilterDescartada','descartada'],['btnFilterSinClasificar','sin-clasificar']]
+        .forEach(([id, f]) => { const b = document.getElementById(id); if (b) b.dataset.filter = f; });
+    document.getElementById('btnDeleteSelection')?.addEventListener('click', deleteCurrentSelection);
     document.getElementById('btnFilterInvitacion')?.addEventListener('click', () => setFilter('invitacion'));
     document.getElementById('btnFilterDescartada')?.addEventListener('click', () => setFilter('descartada'));
     document.getElementById('btnFilterSinClasificar')?.addEventListener('click', () => setFilter('sin-clasificar'));
@@ -913,10 +832,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btnPrevPhoto')?.addEventListener('click', () => navigatePhoto('prev'));
     document.getElementById('btnNextPhoto')?.addEventListener('click', () => navigatePhoto('next'));
 
-    // Polling: sincronizar con otros usuarios cada 30 segundos
-    if (sbDisponible) {
-        setInterval(() => { if (!modalOpen) loadSelections(true); }, 30000);
-    }
+    // Sincronización/realtime con Supabase: js/selector-sb.js
 
     document.addEventListener('keydown', (e) => {
         const modal = document.getElementById('photoModal');
@@ -941,6 +857,8 @@ document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
         saveSelections();
         try { localStorage.setItem(KEY_SCROLL, window.scrollY); } catch (e) {}
+    } else if (typeof window.sbRefreshSelections === 'function') {
+        window.sbRefreshSelections();
     }
 });
 
